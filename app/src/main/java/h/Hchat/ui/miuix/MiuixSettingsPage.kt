@@ -216,6 +216,8 @@ import h.Hchat.hooks.items.antirecall.AntiRecallFeature
 import h.Hchat.hooks.items.antirecall.AntiRecallSettings
 import h.Hchat.hooks.items.autoreply.AutoReplyFeature
 import h.Hchat.hooks.items.autoreply.AutoReplyRule
+import h.Hchat.hooks.items.autoreply.AutoReplyRuleReadiness
+import h.Hchat.hooks.items.autoreply.AutoReplyStepSelection
 import h.Hchat.hooks.items.autoreply.AutoReplyRuntime
 import h.Hchat.hooks.items.autoreply.AutoReplySettings
 import h.Hchat.hooks.items.autoreply.AutoReplyStep
@@ -821,6 +823,14 @@ internal object NavIcons {
     val Close: ImageVector = navIcon(
         name = "Rounded.Close",
         path = "M18.3,5.71L12,12l6.3,6.29 -1.41,1.42L10.59,13.41 4.29,19.71 2.88,18.29 9.17,12 2.88,5.71 4.29,4.29 10.59,10.59 16.89,4.29z"
+    )
+    val ShowSecret: ImageVector = navIcon(
+        name = "Rounded.Visibility",
+        path = "M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5z M12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5s5,2.24 5,5s-2.24,5 -5,5z M12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3s3,-1.34 3,-3s-1.34,-3 -3,-3z"
+    )
+    val HideSecret: ImageVector = navIcon(
+        name = "Rounded.VisibilityOff",
+        path = "M12,7c2.76,0 5,2.24 5,5c0,0.65 -0.13,1.26 -0.36,1.83l2.92,2.92C21.07,15.5 22.26,13.86 23,12c-1.73,-4.39 -6,-7.5 -11,-7.5c-1.4,0 -2.74,0.25 -3.98,0.7l2.16,2.16C10.74,7.13 11.35,7 12,7z M2,4.27l2.28,2.28l0.46,0.46C3.08,8.3 1.78,10.02 1,12c1.73,4.39 6,7.5 11,7.5c1.55,0 3.03,-0.3 4.38,-0.84l0.42,0.42L19.73,22L21,20.73L3.27,3L2,4.27z M7.53,9.8l1.55,1.55C9.03,11.56 9,11.78 9,12c0,1.66 1.34,3 3,3c0.22,0 0.44,-0.03 0.65,-0.08l1.55,1.55C13.53,16.81 12.79,17 12,17c-2.76,0 -5,-2.24 -5,-5c0,-0.79 0.19,-1.53 0.53,-2.2z"
     )
     val History: ImageVector = navIcon(
         name = "Rounded.History",
@@ -3822,7 +3832,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "自动回复规则", "任意消息", "关键词", "正则", "艾特我", "@我", "艾特全体", "@所有人", "回复步骤", "延迟回复",
             "回复冷却时间", "冷却秒数", "最大回复次数",
             "小智", "小智AI", "小智回复", "小智语音", "小智语音回复", "小智文字回复", "唤醒词", "语音输入", "TTS",
-            "上下文", "固定ID", "清空上下文", "智谱", "模型", "Agent", "角色", "语音角色", "好友自动化", "新好友打招呼"
+            "Hermes Agent", "Hermes", "智聊AI", "上下文", "固定ID", "清空上下文", "智谱", "模型", "Agent", "角色", "语音角色", "好友自动化", "新好友打招呼"
         )
         AutoMessageForwardFeature.ID -> listOf(
             "消息自动转发", "自动转发消息", "转发规则", "监听会话", "转发到", "好友", "群聊", "公众号",
@@ -4247,6 +4257,7 @@ internal sealed class AutoReplyAiRoute {
     object Main : AutoReplyAiRoute()
     object Xiaozhi : AutoReplyAiRoute()
     object Zhilia : AutoReplyAiRoute()
+    object Hermes : AutoReplyAiRoute()
     object ZhiliaConfigs : AutoReplyAiRoute()
     object ZhiliaModels : AutoReplyAiRoute()
     data class OptionPicker(val request: OptionPickerRequest) : AutoReplyAiRoute()
@@ -4395,7 +4406,8 @@ internal fun AutoReplyStepsRoute.depth(): Int = when (this) {
 internal fun AutoReplyAiRoute.depth(): Int = when (this) {
     AutoReplyAiRoute.Main -> 0
     AutoReplyAiRoute.Xiaozhi,
-    AutoReplyAiRoute.Zhilia -> 1
+    AutoReplyAiRoute.Zhilia,
+    AutoReplyAiRoute.Hermes -> 1
     AutoReplyAiRoute.ZhiliaConfigs,
     AutoReplyAiRoute.ZhiliaModels,
     is AutoReplyAiRoute.OptionPicker -> 2
@@ -11097,7 +11109,9 @@ internal fun AutoReplyMiuixPage(
     var editingRuleId by remember { mutableStateOf<String?>(null) }
     var editingRuleDraft by remember { mutableStateOf<AutoReplyRule?>(null) }
     var editingSteps by remember { mutableStateOf<Pair<String, List<AutoReplyStep>>?>(null) }
-    val ruleListState = rememberLazyListState()
+    val groupRuleListState = rememberLazyListState()
+    val privateRuleListState = rememberLazyListState()
+    var ruleChatScope by remember { mutableStateOf(AutoReplySettings.TARGET_GROUP) }
     var ruleQuery by remember { mutableStateOf("") }
     val ruleEditorListState = rememberLazyListState()
     val autoAcceptListState = rememberLazyListState()
@@ -11136,8 +11150,12 @@ internal fun AutoReplyMiuixPage(
     }
 
     fun saveRules(next: List<AutoReplyRule>) {
-        rules = next
         settings.saveRules(next)
+        rules = next
+        if (sp.getBoolean(AutoReplySettings.KEY_ENABLE, false) &&
+            AutoReplyRuleReadiness.enableIssue(next) != null) {
+            Toast.makeText(context, "当前没有可用的回复规则，普通消息不会自动回复", Toast.LENGTH_LONG).show()
+        }
     }
 
     val autoReplyRoute = if (editingSteps != null) "steps" else route
@@ -11164,28 +11182,31 @@ internal fun AutoReplyMiuixPage(
                                     ?.copy(steps = steps)
                                 if (updated != null) {
                                     editingRuleDraft = updated
-                                    saveRules(rules.map { if (it.id == id) updated else it })
                                 }
                             }
                         }
                     }
-                    Toast.makeText(context, "回复步骤已保存", Toast.LENGTH_SHORT).show()
+                    val tip = if (route == "ruleEditor") "回复步骤已更新，请保存规则" else "回复步骤已保存"
+                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                     editingSteps = null
                 }
             )
             }
         "rules" -> AutoReplyRuleListPage(
-            rules = rules,
+            chatScope = ruleChatScope,
+            rules = rules.filter { it.chatScope == ruleChatScope },
             query = ruleQuery,
             onQueryChange = { ruleQuery = it },
-            listState = ruleListState,
+            listState = if (ruleChatScope == AutoReplySettings.TARGET_GROUP) groupRuleListState else privateRuleListState,
             onBack = { route = "main" },
             onAdd = {
                 val rule = AutoReplyRule(
-                    id = System.currentTimeMillis().toString(),
-                    name = "规则 ${rules.size + 1}"
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = "${autoReplyChatScopeLabel(ruleChatScope)}规则 ${rules.count { it.chatScope == ruleChatScope } + 1}",
+                    chatScope = ruleChatScope,
+                    targetMode = ruleChatScope,
+                    steps = emptyList()
                 )
-                saveRules(rules + rule)
                 editingRuleId = rule.id
                 editingRuleDraft = rule
                 route = "ruleEditor"
@@ -11195,7 +11216,17 @@ internal fun AutoReplyMiuixPage(
                 editingRuleDraft = it
                 route = "ruleEditor"
             },
-            onToggle = { rule, enabled -> saveRules(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it }) },
+            onToggle = { rule, enabled ->
+                val issue = if (enabled) AutoReplyRuleReadiness.ruleIssue(rule) else null
+                if (issue != null) {
+                    Toast.makeText(context, issue, Toast.LENGTH_LONG).show()
+                    editingRuleId = rule.id
+                    editingRuleDraft = rule
+                    route = "ruleEditor"
+                } else {
+                    saveRules(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
+                }
+            },
             onDelete = { rule ->
                 saveRules(rules.filterNot { it.id == rule.id })
                 Toast.makeText(context, "规则已删除", Toast.LENGTH_SHORT).show()
@@ -11220,7 +11251,9 @@ internal fun AutoReplyMiuixPage(
                         route = "rules"
                     },
                     onSave = { saved ->
-                        saveRules(rules.map { if (it.id == saved.id) saved else it })
+                        saveRules(if (rules.any { it.id == saved.id }) {
+                            rules.map { if (it.id == saved.id) saved else it }
+                        } else rules + saved)
                         editingRuleDraft = null
                         Toast.makeText(context, "规则已保存", Toast.LENGTH_SHORT).show()
                         route = "rules"
@@ -11283,7 +11316,11 @@ internal fun AutoReplyMiuixPage(
             sp = sp,
             rules = rules,
             onBack = onBack,
-            onOpenRules = { route = "rules" },
+            onOpenRules = {
+                ruleChatScope = it
+                ruleQuery = ""
+                route = "rules"
+            },
             onOpenAutoAccept = { route = "autoAccept" },
             onOpenGreetAccepted = { route = "greetAccepted" },
             onOpenAi = { route = "ai" }
@@ -11969,11 +12006,16 @@ internal fun AutoReplyMainPage(
     sp: SharedPreferences,
     rules: List<AutoReplyRule>,
     onBack: () -> Unit,
-    onOpenRules: () -> Unit,
+    onOpenRules: (Int) -> Unit,
     onOpenAutoAccept: () -> Unit,
     onOpenGreetAccepted: () -> Unit,
     onOpenAi: () -> Unit
 ) {
+    val context = LocalContext.current
+    var enabled by remember(sp, rules) {
+        mutableStateOf(sp.getBoolean(AutoReplySettings.KEY_ENABLE, AutoReplySettings.DEFAULT_ENABLE))
+    }
+    val enableIssue = AutoReplyRuleReadiness.enableIssue(rules)
     var excludedTalkersEnabled by remember {
         mutableStateOf(sp.getBoolean(AutoReplySettings.KEY_EXCLUDED_TALKERS_ENABLE, false))
     }
@@ -11999,7 +12041,18 @@ internal fun AutoReplyMainPage(
             item { SmallTitle(text = "聊天自动回复") }
             item {
                 SettingsCard {
-                    SwitchRow(sp, AutoReplySettings.KEY_ENABLE, "启用自动回复", "开启后按规则回复收到的消息", AutoReplySettings.DEFAULT_ENABLE)
+                    SwitchRow(enabled, "启用自动回复", "需先配置并启用回复规则；仅配置 AI 不会自动回复") { requested ->
+                        if (requested && enableIssue != null) {
+                            Toast.makeText(context, "$enableIssue，请先在下方选择群聊或私聊回复规则进行配置", Toast.LENGTH_LONG).show()
+                        } else {
+                            enabled = requested
+                            sp.edit().putBoolean(AutoReplySettings.KEY_ENABLE, requested).apply()
+                        }
+                    }
+                    if (enableIssue != null) {
+                        InsetDivider()
+                        EmptyText("$enableIssue。请从下方的群聊回复规则或私聊回复规则中配置。")
+                    }
                     InsetDivider()
                     SwitchRow(excludedTalkersEnabled, "排除指定会话", "开启后不回复指定会话的消息") {
                         excludedTalkersEnabled = it
@@ -12013,13 +12066,19 @@ internal fun AutoReplyMainPage(
                         }
                     }
                     InsetDivider()
-                    ActionRow("回复规则", if (rules.isEmpty()) "暂无规则" else "${rules.size} 条规则，${rules.count { it.enabled }} 条启用", onOpenRules)
+                    ActionRow("群聊回复规则", autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_GROUP)) {
+                        onOpenRules(AutoReplySettings.TARGET_GROUP)
+                    }
+                    InsetDivider()
+                    ActionRow("私聊回复规则", autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_PRIVATE)) {
+                        onOpenRules(AutoReplySettings.TARGET_PRIVATE)
+                    }
                     InsetDivider()
                     ActionRow("好友请求处理", "自动同意好友申请并按步骤发送欢迎内容", onOpenAutoAccept)
                     InsetDivider()
                     ActionRow("通过后欢迎语", "对方通过你的好友请求后发送欢迎内容", onOpenGreetAccepted)
                     InsetDivider()
-                    ActionRow("AI 配置", "配置小智AI和智聊AI，多智聊模型可切换", onOpenAi)
+                    ActionRow("AI 配置", "配置小智AI、智聊AI和 Hermes Agent", onOpenAi)
                 }
             }
         }
@@ -12028,6 +12087,7 @@ internal fun AutoReplyMainPage(
 
 @Composable
 internal fun AutoReplyRuleListPage(
+    chatScope: Int,
     rules: List<AutoReplyRule>,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -12040,6 +12100,7 @@ internal fun AutoReplyRuleListPage(
     onBatchDelete: (List<AutoReplyRule>) -> Unit
 ) {
     val context = LocalContext.current
+    val aiSummaries = remember(context) { autoReplyAiSummaries(context) }
     var batchDeleteMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -12052,11 +12113,11 @@ internal fun AutoReplyRuleListPage(
     }
     val visibleIds = visible.mapTo(LinkedHashSet()) { it.id }
     val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
-    val selectedRules = rules.filter { it.id in selectedIds }
+    val selectedRules = visible.filter { it.id in selectedIds }
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
-        title = "回复规则",
-        largeTitle = "回复规则",
+        title = "${autoReplyChatScopeLabel(chatScope)}回复规则",
+        largeTitle = "${autoReplyChatScopeLabel(chatScope)}回复规则",
         scrollBehavior = scrollBehavior,
         bottomBar = {
             if (batchDeleteMode) {
@@ -12113,7 +12174,7 @@ internal fun AutoReplyRuleListPage(
                 }
             }
             if (visible.isEmpty()) {
-                item { SettingsCard { EmptyText("暂无规则") } }
+                item { SettingsCard { EmptyText(if (rules.isEmpty()) "暂无${autoReplyChatScopeLabel(chatScope)}回复规则" else "没有匹配的规则") } }
             } else {
                 visible.forEachIndexed { index, rule ->
                     item {
@@ -12129,7 +12190,7 @@ internal fun AutoReplyRuleListPage(
                                     item = OptionItem(
                                         label = rule.name.ifBlank { "未命名规则" },
                                         value = index,
-                                        summary = describeAutoReplyRule(rule)
+                                        summary = describeAutoReplyRule(rule, aiSummaries)
                                     ),
                                     selected = rule.id in selectedIds,
                                     onClick = {
@@ -12144,7 +12205,7 @@ internal fun AutoReplyRuleListPage(
                                 SwitchRow(
                                     checked = rule.enabled,
                                     title = rule.name.ifBlank { "未命名规则" },
-                                    summary = describeAutoReplyRule(rule),
+                                    summary = describeAutoReplyRule(rule, aiSummaries),
                                     onCheckedChange = { onToggle(rule, it) }
                                 )
                                 InsetDivider()
@@ -12241,7 +12302,11 @@ internal fun AutoReplyRuleEditorPage(
                     onDraftChange(it)
                 },
                 onBack = onBack,
-                onSave = { onSave(current) },
+                onSave = {
+                    val issue = AutoReplyRuleReadiness.ruleIssue(current)
+                    if (issue != null) Toast.makeText(context, issue, Toast.LENGTH_LONG).show()
+                    else onSave(current)
+                },
                 onEditSteps = { onEditSteps(current) },
                 onOptionPicker = { optionPicker = it },
                 onContactPicker = { contactPicker = it },
@@ -12264,10 +12329,11 @@ internal fun AutoReplyRuleEditorContent(
     onGroupMemberPicker: (GroupMemberPickerRequest) -> Unit
 ) {
     val current = rule
+    val groupRule = current.chatScope == AutoReplySettings.TARGET_GROUP
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
-        title = "编辑规则",
-        largeTitle = "编辑规则",
+        title = "编辑${autoReplyChatScopeLabel(current.chatScope)}规则",
+        largeTitle = "编辑${autoReplyChatScopeLabel(current.chatScope)}规则",
         scrollBehavior = scrollBehavior,
         bottomBar = {
             BottomActionBar(
@@ -12289,7 +12355,80 @@ internal fun AutoReplyRuleEditorContent(
                     SwitchRow(current.enabled, "启用规则", "关闭后保留配置但不触发") { onRuleChange(current.copy(enabled = it)) }
                     InsetDivider()
                     InputRow("规则名称", "用于列表里识别规则", current.name) { onRuleChange(current.copy(name = it)) }
+                }
+            }
+            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "范围") }
+            item {
+                SettingsCard {
+                    PopupOptionRow(
+                        title = "生效范围",
+                        summary = autoReplyTargetLabel(current.targetMode, current.chatScope),
+                        options = autoReplyTargetOptions(current.chatScope),
+                        currentValue = if (groupRule && current.targetMode == AutoReplySettings.TARGET_ALL)
+                            AutoReplySettings.TARGET_GROUP else current.targetMode,
+                        onValueChanged = { onRuleChange(current.copy(targetMode = it)) }
+                    )
+                    val specific = current.targetMode == AutoReplySettings.TARGET_SPECIFIC
+                    val ids = if (specific) current.targetIds else current.excludedIds
+                    val action = if (specific) "指定" else "排除"
+                    val title = "选择${action}${if (groupRule) "群聊" else "私聊会话"}"
+                    val selectedIds = ids.filter { isAutoReplyGroupId(it) == groupRule }
                     InsetDivider()
+                    ActionRow(title, autoReplySelectedIdSummary(formatIds(selectedIds))) {
+                        onContactPicker(ContactPickerRequest(
+                            title = title,
+                            mode = if (groupRule) ContactPickerMode.GROUPS else ContactPickerMode.PRIVATE_CHATS,
+                            multiSelect = true,
+                            existingValue = formatIds(selectedIds),
+                            onValue = {
+                                val nextIds = (ids - selectedIds.toSet()) +
+                                    parseIds(it).filter { id -> isAutoReplyGroupId(id) == groupRule }
+                                onRuleChange(if (specific) current.copy(targetIds = nextIds) else current.copy(excludedIds = nextIds))
+                            },
+                            enableLabels = !groupRule,
+                            preserveMissingSelections = true
+                        ))
+                    }
+                    if (groupRule) {
+                        InsetDivider()
+                        val members = if (specific) current.includedGroupMembers else current.excludedGroupMembers
+                        val memberTitle = "选择${action}群成员"
+                        val scopedMembers = members.filter { AutoReplySettings.isGroupMemberTargetId(it) }
+                        ActionRow(memberTitle, autoReplySelectedIdSummary(formatIds(scopedMembers))) {
+                            onGroupMemberPicker(GroupMemberPickerRequest(
+                                title = memberTitle,
+                                existingValue = formatIds(scopedMembers),
+                                onValue = {
+                                    val next = (members - scopedMembers.toSet()) + parseIds(it)
+                                    onRuleChange(if (specific) current.copy(includedGroupMembers = next)
+                                        else current.copy(excludedGroupMembers = next))
+                                }
+                            ))
+                        }
+                        val crossGroupMembers = members.filter { AutoReplySettings.isPrivateTargetId(it) }
+                        if (crossGroupMembers.isNotEmpty()) {
+                            InsetDivider()
+                            ActionRow("${action}跨群成员", "已选择 ${crossGroupMembers.size} 人；对这些成员在所有群的消息生效") {
+                                onContactPicker(ContactPickerRequest(
+                                    title = "${action}跨群成员",
+                                    mode = ContactPickerMode.FRIENDS,
+                                    multiSelect = true,
+                                    existingValue = formatIds(crossGroupMembers),
+                                    preserveMissingSelections = true,
+                                    onValue = {
+                                        val next = (members - crossGroupMembers.toSet()) + parseIds(it)
+                                        onRuleChange(if (specific) current.copy(includedGroupMembers = next)
+                                            else current.copy(excludedGroupMembers = next))
+                                    }
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "触发方式") }
+            item {
+                SettingsCard {
                     PopupOptionRow(
                         title = "匹配方式",
                         summary = autoReplyMatchLabel(current.matchType),
@@ -12309,97 +12448,21 @@ internal fun AutoReplyRuleEditorContent(
                         InputRow("关键词", "多个关键词用 |、逗号或换行分隔", current.keyword, minLines = 2) {
                             onRuleChange(current.copy(keyword = it))
                         }
-                    } else {
-                        InsetDivider()
-                        InputRow("排除关键词", "包含任一关键词时不触发，多个用 |、逗号或换行分隔", current.excludedKeywords, minLines = 2) {
-                            onRuleChange(current.copy(excludedKeywords = it))
-                        }
                     }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "范围") }
-            item {
-                SettingsCard {
-                    PopupOptionRow(
-                        title = "生效范围",
-                        summary = autoReplyTargetLabel(current.targetMode),
-                        options = autoReplyTargetOptions(),
-                        currentValue = current.targetMode,
-                        onValueChanged = { onRuleChange(current.copy(targetMode = it)) }
-                    )
-                    if (current.targetMode == AutoReplySettings.TARGET_SPECIFIC) {
-                        InsetDivider()
-                        ActionRow("选择指定好友", autoReplySelectedIdSummary(formatIds(current.targetIds.filter { !isAutoReplyGroupId(it) }))) {
-                            onContactPicker(ContactPickerRequest(
-                                title = "选择指定好友",
-                                mode = ContactPickerMode.FRIENDS,
-                                multiSelect = true,
-                                existingValue = formatIds(current.targetIds.filter { !isAutoReplyGroupId(it) }),
-                                onValue = { onRuleChange(current.copy(targetIds = replaceAutoReplyTypedIds(current.targetIds, parseIds(it), group = false))) },
-                                enableLabels = true
-                            ))
-                        }
-                        InsetDivider()
-                        ActionRow("选择指定群聊", autoReplySelectedIdSummary(formatIds(current.targetIds.filter { isAutoReplyGroupId(it) }))) {
-                            onContactPicker(ContactPickerRequest(
-                                title = "选择指定群聊",
-                                mode = ContactPickerMode.GROUPS,
-                                multiSelect = true,
-                                existingValue = formatIds(current.targetIds.filter { isAutoReplyGroupId(it) }),
-                                onValue = { onRuleChange(current.copy(targetIds = replaceAutoReplyTypedIds(current.targetIds, parseIds(it), group = true))) }
-                            ))
-                        }
-                        InsetDivider()
-                        ActionRow("选择指定群成员", autoReplySelectedIdSummary(formatIds(current.includedGroupMembers))) {
-                            onGroupMemberPicker(GroupMemberPickerRequest(
-                                title = "选择指定群成员",
-                                existingValue = formatIds(current.includedGroupMembers),
-                                onValue = { onRuleChange(current.copy(includedGroupMembers = parseIds(it))) }
-                            ))
-                        }
-                    } else {
-                        InsetDivider()
-                        ActionRow("选择排除好友", autoReplySelectedIdSummary(formatIds(current.excludedIds.filter { !isAutoReplyGroupId(it) }))) {
-                            onContactPicker(ContactPickerRequest(
-                                title = "选择排除好友",
-                                mode = ContactPickerMode.FRIENDS,
-                                multiSelect = true,
-                                existingValue = formatIds(current.excludedIds.filter { !isAutoReplyGroupId(it) }),
-                                onValue = { onRuleChange(current.copy(excludedIds = replaceAutoReplyTypedIds(current.excludedIds, parseIds(it), group = false))) },
-                                enableLabels = true
-                            ))
-                        }
-                        InsetDivider()
-                        ActionRow("选择排除群聊", autoReplySelectedIdSummary(formatIds(current.excludedIds.filter { isAutoReplyGroupId(it) }))) {
-                            onContactPicker(ContactPickerRequest(
-                                title = "选择排除群聊",
-                                mode = ContactPickerMode.GROUPS,
-                                multiSelect = true,
-                                existingValue = formatIds(current.excludedIds.filter { isAutoReplyGroupId(it) }),
-                                onValue = { onRuleChange(current.copy(excludedIds = replaceAutoReplyTypedIds(current.excludedIds, parseIds(it), group = true))) }
-                            ))
-                        }
-                        InsetDivider()
-                        ActionRow("选择排除群成员", autoReplySelectedIdSummary(formatIds(current.excludedGroupMembers))) {
-                            onGroupMemberPicker(GroupMemberPickerRequest(
-                                title = "选择排除群成员",
-                                existingValue = formatIds(current.excludedGroupMembers),
-                                onValue = { onRuleChange(current.copy(excludedGroupMembers = parseIds(it))) }
-                            ))
-                        }
+                    InsetDivider()
+                    InputRow("排除关键词", "包含任一关键词时不触发，多个用 |、逗号或换行分隔", current.excludedKeywords, minLines = 2) {
+                        onRuleChange(current.copy(excludedKeywords = it))
                     }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "触发") }
-            item {
-                SettingsCard {
-                    PopupOptionRow(
-                        title = "@ 触发",
-                        summary = autoReplyAtLabel(current.atTrigger),
-                        options = autoReplyAtOptions(),
-                        currentValue = current.atTrigger,
-                        onValueChanged = { onRuleChange(current.copy(atTrigger = it)) }
-                    )
+                    if (groupRule) {
+                        InsetDivider()
+                        PopupOptionRow(
+                            title = "@ 触发",
+                            summary = autoReplyAtLabel(current.atTrigger),
+                            options = autoReplyAtOptions(),
+                            currentValue = current.atTrigger,
+                            onValueChanged = { onRuleChange(current.copy(atTrigger = it)) }
+                        )
+                    }
                     InsetDivider()
                     PopupOptionRow(
                         title = "拍一拍",
@@ -12408,7 +12471,11 @@ internal fun AutoReplyRuleEditorContent(
                         currentValue = current.patTrigger,
                         onValueChanged = { onRuleChange(current.copy(patTrigger = it)) }
                     )
-                    InsetDivider()
+                }
+            }
+            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "时间与频率") }
+            item {
+                SettingsCard {
                     TimeOfDayPickerRow("开始时间", current.startTime, allowEmpty = true) {
                         onRuleChange(current.copy(startTime = it))
                     }
@@ -12851,6 +12918,9 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
 
     fun saveXiaozhi(showToast: Boolean) {
         settings.saveXiaozhiConfig(currentXiaozhiConfig())
+        if (sp.getBoolean(AutoReplySettings.KEY_XIAOZHI_CLEAR_CONTEXT_ON_SAVE, true)) {
+            AutoReplyRuntime.clearXiaozhiHistories()
+        }
         if (showToast) Toast.makeText(context, "小智AI配置已保存", Toast.LENGTH_SHORT).show()
     }
 
@@ -13094,7 +13164,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
         configs = settings.zhiliaConfigs()
         activeName = saved.name
         if (sp.getBoolean(AutoReplySettings.KEY_AI_CLEAR_CONTEXT_ON_SAVE, AutoReplySettings.DEFAULT_AI_CLEAR_CONTEXT_ON_SAVE)) {
-            AutoReplyRuntime.clearAiHistories()
+            AutoReplyRuntime.clearZhiliaHistories()
         }
         if (showToast) Toast.makeText(context, "智聊AI配置已保存", Toast.LENGTH_SHORT).show()
     }
@@ -13161,11 +13231,16 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                 ActionRow("智聊AI配置", "当前启用：$activeName") {
                                     route = AutoReplyAiRoute.Zhilia
                                 }
+                                InsetDivider()
+                                ActionRow("Hermes Agent", "独立配置、上游模型和会话管理") {
+                                    route = AutoReplyAiRoute.Hermes
+                                }
                             }
                         }
                     }
                 }
             }
+            AutoReplyAiRoute.Hermes -> HermesAgentMiuixPage(context) { route = AutoReplyAiRoute.Main }
             AutoReplyAiRoute.Xiaozhi -> {
                 val scrollBehavior = MiuixScrollBehavior()
                 PageScaffold(
@@ -13367,8 +13442,10 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                         item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行状态") }
                         item {
                             SettingsCard {
-                                ActionRow("立即清空上下文", "清除当前运行中的小智对话记忆") {
-                                    AutoReplyRuntime.clearAiHistories()
+                                SwitchRow(sp, AutoReplySettings.KEY_XIAOZHI_CLEAR_CONTEXT_ON_SAVE, "保存后清空上下文", "仅清除小智对话，不影响其他 AI", true)
+                                InsetDivider()
+                                ActionRow("立即清空上下文", "仅清除当前运行中的小智对话记忆") {
+                                    AutoReplyRuntime.clearXiaozhiHistories()
                                     Toast.makeText(context, "小智上下文已清空", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -13452,8 +13529,8 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                         item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行状态") }
                         item {
                             SettingsCard {
-                                ActionRow("立即清空上下文", "清除当前运行中的 AI 对话记忆") {
-                                    AutoReplyRuntime.clearAiHistories()
+                                ActionRow("立即清空上下文", "仅清除智聊对话记忆") {
+                                    AutoReplyRuntime.clearZhiliaHistories()
                                     Toast.makeText(context, "AI 上下文已清空", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -13700,12 +13777,15 @@ internal fun AutoReplyStepsPage(
     onSave: (List<AutoReplyStep>) -> Unit
 ) {
     val context = LocalContext.current
-    var steps by remember(initialSteps) { mutableStateOf(initialSteps.ifEmpty { listOf(AutoReplyStep()) }) }
+    var steps by remember(initialSteps) { mutableStateOf(initialSteps.ifEmpty { listOf(AutoReplyStepSelection.newStep()) }) }
     var optionPicker by remember { mutableStateOf<OptionPickerRequest?>(null) }
     var contactPicker by remember { mutableStateOf<ContactPickerRequest?>(null) }
     var favoritePicker by remember { mutableStateOf<FavoritePickerRequest?>(null) }
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
+    val scope = rememberCoroutineScope()
+    val aiSummaries = remember(context) { autoReplyAiSummaries(context) }
+    var invalidStepId by remember { mutableStateOf<String?>(null) }
     fun update(index: Int, step: AutoReplyStep) {
         steps = steps.toMutableList().also { if (index in it.indices) it[index] = step }
     }
@@ -13755,7 +13835,19 @@ internal fun AutoReplyStepsPage(
                 bottomBar = {
                     BottomActionBar(
                         primaryText = "保存回复",
-                        onPrimaryClick = { onSave(steps.filter { AutoReplySettings.isAiReplyMode(it.mode) || it.content.isNotBlank() }) },
+                        onPrimaryClick = {
+                            val invalid = AutoReplyRuleReadiness.firstInvalidStep(steps)
+                            if (invalid >= 0) {
+                                invalidStepId = steps[invalid].id
+                                Toast.makeText(context, "第 ${invalid + 1} 条回复：${AutoReplyRuleReadiness.stepIssue(steps[invalid])}", Toast.LENGTH_LONG).show()
+                                scope.launch { listState.animateScrollToItem(invalid * 2) }
+                            } else if (steps.isEmpty()) {
+                                Toast.makeText(context, "请先添加回复步骤", Toast.LENGTH_LONG).show()
+                            } else {
+                                invalidStepId = null
+                                onSave(steps)
+                            }
+                        },
                         secondaryText = "返回",
                         onSecondaryClick = onBack
                     )
@@ -13771,28 +13863,53 @@ internal fun AutoReplyStepsPage(
                         item {
                             SettingsCard {
                                 PopupOptionRow(
-                                    title = "回复类型",
-                                    summary = autoReplyStepLabel(step.mode),
-                                    options = autoReplyStepOptions(),
-                                    currentValue = step.mode,
-                                    onValueChanged = {
-                                        update(
-                                            index,
-                                            step.copy(
-                                                mode = it,
-                                                content = when {
-                                                    AutoReplySettings.isAiReplyMode(it) -> ""
-                                                    it == step.mode -> step.content
-                                                    it == AutoReplySettings.REPLY_FAVORITE ||
-                                                        step.mode == AutoReplySettings.REPLY_FAVORITE -> ""
-                                                    else -> step.content
-                                                }
-                                            )
-                                        )
-                                    }
+                                    title = "回复方式",
+                                    summary = when (AutoReplyStepSelection.category(step.mode)) {
+                                        AutoReplyStepSelection.CATEGORY_AI -> "AI 回复"
+                                        AutoReplyStepSelection.CATEGORY_TEXT -> "固定文字"
+                                        AutoReplyStepSelection.CATEGORY_OTHER -> "其他类型"
+                                        else -> "请选择回复方式"
+                                    },
+                                    options = listOf(
+                                        OptionItem("AI 回复", AutoReplyStepSelection.CATEGORY_AI, "调用已配置的 AI 生成回复"),
+                                        OptionItem("固定文字", AutoReplyStepSelection.CATEGORY_TEXT, "只发送填写的文字，不调用 AI"),
+                                        OptionItem("其他类型", AutoReplyStepSelection.CATEGORY_OTHER, "图片、语音、文件等")
+                                    ),
+                                    currentValue = AutoReplyStepSelection.category(step.mode),
+                                    onValueChanged = { update(index, AutoReplyStepSelection.selectCategory(step, it)) }
                                 )
-                                InsetDivider()
-                                if (!AutoReplySettings.isAiReplyMode(step.mode)) {
+                                if (AutoReplyStepSelection.category(step.mode) == AutoReplyStepSelection.CATEGORY_AI) {
+                                    InsetDivider()
+                                    PopupOptionRow(
+                                        title = "AI 提供方",
+                                        summary = autoReplyStepLabel(step.mode),
+                                        options = autoReplyStepOptions().filter { AutoReplySettings.isAiReplyMode(it.value) },
+                                        currentValue = step.mode,
+                                        onValueChanged = { update(index, AutoReplyStepSelection.selectMode(step, it)) }
+                                    )
+                                    if (AutoReplySettings.isAiReplyMode(step.mode)) {
+                                        InsetDivider()
+                                        EmptyText(aiSummaries[step.mode].orEmpty() + "\n可在自动回复首页的 AI 配置中修改并测试连通性。")
+                                    }
+                                } else if (AutoReplyStepSelection.category(step.mode) == AutoReplyStepSelection.CATEGORY_OTHER) {
+                                    InsetDivider()
+                                    PopupOptionRow(
+                                        title = "具体类型",
+                                        summary = autoReplyStepLabel(step.mode),
+                                        options = autoReplyStepOptions().filter {
+                                            !AutoReplySettings.isAiReplyMode(it.value) && it.value != AutoReplySettings.REPLY_TEXT
+                                        },
+                                        currentValue = step.mode,
+                                        onValueChanged = { update(index, AutoReplyStepSelection.selectMode(step, it)) }
+                                    )
+                                }
+                                if (step.mode == AutoReplySettings.REPLY_TEXT) {
+                                    InsetDivider()
+                                    EmptyText("此步骤只发送下面填写的文字，不调用已配置的 AI 模型。")
+                                }
+                                if (step.mode >= 0 && !AutoReplySettings.isAiReplyMode(step.mode) &&
+                                    autoReplyStepOptions().any { it.value == step.mode }) {
+                                    InsetDivider()
                                     AutoReplyStepContentEditor(
                                         context = context,
                                         step = step,
@@ -13800,8 +13917,14 @@ internal fun AutoReplyStepsPage(
                                         onContactPicker = { contactPicker = it },
                                         onFavoritePicker = { favoritePicker = it }
                                     )
-                                    InsetDivider()
                                 }
+                                if (invalidStepId == step.id) {
+                                    AutoReplyRuleReadiness.stepIssue(step)?.let { issue ->
+                                        InsetDivider()
+                                        EmptyText("请完善：$issue")
+                                    }
+                                }
+                                InsetDivider()
                                 NumberInputRow("发送前延迟", "单位 ms", step.delayMs.toString()) {
                                     update(index, step.copy(delayMs = it.toLongOrNull()?.coerceIn(0L, 600000L) ?: 0L))
                                 }
@@ -13825,7 +13948,7 @@ internal fun AutoReplyStepsPage(
                                             it.add(index + 1, item)
                                         }
                                     },
-                                    onDelete = { steps = steps.toMutableList().also { it.removeAt(index) }.ifEmpty { listOf(AutoReplyStep()) } }
+                                    onDelete = { steps = steps.toMutableList().also { it.removeAt(index) }.ifEmpty { listOf(AutoReplyStepSelection.newStep()) } }
                                 )
                             }
                         }
@@ -13834,7 +13957,7 @@ internal fun AutoReplyStepsPage(
                     item {
                         SettingsCard {
                             ActionRow("新增回复", "添加一条按顺序发送的回复") {
-                                steps = steps + AutoReplyStep(id = System.currentTimeMillis().toString(), content = "你好")
+                                steps = steps + AutoReplyStepSelection.newStep()
                             }
                         }
                     }
@@ -13946,30 +14069,22 @@ internal fun AutoReplyStepContentEditor(
     }
 }
 
-internal fun describeAutoReplyRule(rule: AutoReplyRule): String {
+internal fun describeAutoReplyRule(rule: AutoReplyRule, aiSummaries: Map<Int, String> = emptyMap()): String {
     val state = if (rule.enabled) "启用" else "关闭"
-    val keyword = if (rule.matchType == AutoReplySettings.MATCH_ANY) "任意消息" else rule.keyword.ifBlank { "未填关键词" }
     return buildList {
         add(state)
         add(autoReplyMatchLabel(rule.matchType))
-        add(keyword)
-        add(autoReplyTargetLabel(rule.targetMode))
+        add(autoReplyRuleTriggerSummary(rule))
+        add(autoReplyTargetLabel(rule.targetMode, rule.chatScope))
         if (rule.cooldownSeconds > 0L) add("冷却 ${rule.cooldownSeconds} 秒")
-        add(describeAutoReplySteps(rule.steps))
+        add(describeAutoReplySteps(rule.steps, aiSummaries))
     }.joinToString(" · ")
 }
 
-internal fun describeAutoReplySteps(steps: List<AutoReplyStep>): String {
+internal fun describeAutoReplySteps(steps: List<AutoReplyStep>, aiSummaries: Map<Int, String> = emptyMap()): String {
     if (steps.isEmpty()) return "暂无回复"
-    return steps.take(3).joinToString("、") { autoReplyStepLabel(it.mode) } +
+    return steps.take(3).joinToString("、") { aiSummaries[it.mode] ?: autoReplyStepLabel(it.mode) } +
         if (steps.size > 3) " 等 ${steps.size} 条" else "，共 ${steps.size} 条"
-}
-
-internal fun replaceAutoReplyTypedIds(old: Set<String>, picked: Set<String>, group: Boolean): Set<String> {
-    return (old.filter { isAutoReplyGroupId(it) != group } + picked)
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toSet()
 }
 
 internal fun isAutoReplyGroupId(value: String): Boolean =
@@ -14043,20 +14158,26 @@ internal fun autoReplyMatchOptions(): List<OptionItem> = listOf(
 
 internal fun autoReplyMatchLabel(value: Int): String = autoReplyMatchOptions().firstOrNull { it.value == value }?.label ?: "模糊匹配"
 
-internal fun autoReplyTargetOptions(): List<OptionItem> = listOf(
-    OptionItem("全部聊天", AutoReplySettings.TARGET_ALL, "好友、群聊和公众号都可触发"),
-    OptionItem("仅私聊", AutoReplySettings.TARGET_PRIVATE, "只回复好友私聊"),
-    OptionItem("仅群聊", AutoReplySettings.TARGET_GROUP, "只回复群消息"),
-    OptionItem("指定名单", AutoReplySettings.TARGET_SPECIFIC, "只回复指定 wxid、群号或群成员"),
+internal fun autoReplyTargetOptions(chatScope: Int): List<OptionItem> = if (chatScope == AutoReplySettings.TARGET_GROUP) listOf(
+    OptionItem("全部群聊", AutoReplySettings.TARGET_GROUP, "只回复群消息"),
+    OptionItem("指定群聊或群成员", AutoReplySettings.TARGET_SPECIFIC, "只回复所选群聊或群成员")
+) else listOf(
+    OptionItem("全部私聊会话", AutoReplySettings.TARGET_ALL, "好友和公众号都可触发"),
+    OptionItem("仅好友私聊", AutoReplySettings.TARGET_PRIVATE, "只回复好友私聊"),
+    OptionItem("指定私聊会话", AutoReplySettings.TARGET_SPECIFIC, "只回复所选好友或公众号"),
     OptionItem("仅公众号", AutoReplySettings.TARGET_OFFICIAL, "只回复公众号消息")
 )
 
-internal fun autoReplyTargetLabel(value: Int): String = autoReplyTargetOptions().firstOrNull { it.value == value }?.label ?: "全部聊天"
+internal fun autoReplyTargetLabel(value: Int, chatScope: Int): String {
+    val displayValue = if (chatScope == AutoReplySettings.TARGET_GROUP && value == AutoReplySettings.TARGET_ALL)
+        AutoReplySettings.TARGET_GROUP else value
+    return autoReplyTargetOptions(chatScope).firstOrNull { it.value == displayValue }?.label ?: "未设置范围"
+}
 
 internal fun autoReplyAtOptions(): List<OptionItem> = listOf(
-    OptionItem("不限", AutoReplySettings.AT_NONE),
-    OptionItem("@我触发", AutoReplySettings.AT_ME),
-    OptionItem("@全体触发", AutoReplySettings.AT_ALL)
+    OptionItem("不限", AutoReplySettings.AT_NONE, "群聊不要求 @"),
+    OptionItem("@我触发", AutoReplySettings.AT_ME, "群聊中 @ 我时触发"),
+    OptionItem("@全体触发", AutoReplySettings.AT_ALL, "群聊中 @ 所有人时触发")
 )
 
 internal fun autoReplyAtLabel(value: Int): String = autoReplyAtOptions().firstOrNull { it.value == value }?.label ?: "不限"
@@ -14069,7 +14190,7 @@ internal fun autoReplyPatOptions(): List<OptionItem> = listOf(
 internal fun autoReplyPatLabel(value: Int): String = autoReplyPatOptions().firstOrNull { it.value == value }?.label ?: "不限"
 
 internal fun autoReplyStepOptions(): List<OptionItem> = listOf(
-    OptionItem("发送文字", AutoReplySettings.REPLY_TEXT, "支持变量和 | 分隔多条"),
+    OptionItem("固定文字", AutoReplySettings.REPLY_TEXT, "不调用 AI；支持变量和 | 分隔多条"),
     OptionItem("发送图片", AutoReplySettings.REPLY_IMAGE, "从系统文件管理器选择"),
     OptionItem("发送语音", AutoReplySettings.REPLY_VOICE, "从系统文件管理器选择"),
     OptionItem("随机语音", AutoReplySettings.REPLY_VOICE_RANDOM_FOLDER, "从已选语音随机发送"),
@@ -14081,11 +14202,16 @@ internal fun autoReplyStepOptions(): List<OptionItem> = listOf(
     OptionItem("邀请进群", AutoReplySettings.REPLY_INVITE_GROUP, "从群聊列表选择"),
     OptionItem("发送 XML", AutoReplySettings.REPLY_XML, "AppMsg/XML 原文"),
     OptionItem("智聊AI回复", AutoReplySettings.REPLY_ZHILIA_AI, "使用智聊/OpenAI 兼容配置生成回复"),
+    OptionItem("Hermes Agent 回复", AutoReplySettings.REPLY_HERMES_AGENT, "使用 Hermes 独立配置和会话生成回复"),
     OptionItem("小智AI回复", AutoReplySettings.REPLY_XIAOZHI_AI, "使用小智 WebSocket 生成文字回复"),
     OptionItem("小智语音回复", AutoReplySettings.REPLY_XIAOZHI_VOICE, "使用小智 TTS 生成语音回复")
 )
 
-internal fun autoReplyStepLabel(value: Int): String = autoReplyStepOptions().firstOrNull { it.value == value }?.label ?: "发送文字"
+internal fun autoReplyStepLabel(value: Int): String = autoReplyStepOptions().firstOrNull { it.value == value }?.label ?: when (value) {
+    AutoReplyStepSelection.AI_UNSELECTED -> "请选择 AI 提供方"
+    AutoReplyStepSelection.OTHER_UNSELECTED -> "请选择具体类型"
+    else -> "请选择回复方式"
+}
 
 internal fun autoReplyStepContentHint(value: Int): String = when (value) {
     AutoReplySettings.REPLY_TEXT -> "多条文本用 | 分隔；下方变量可点击插入"

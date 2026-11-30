@@ -4410,9 +4410,13 @@ internal fun ContactPickerPage(
         loadContacts(context, request.mode, request.enableLabels) { result, throwable ->
             loading = false
             if (throwable != null) {
-                error = throwable.message ?: "读取联系人失败"
+                error = throwable.message.orEmpty().ifBlank { "读取联系人失败" }
             } else {
-                contacts = result
+                contacts = if (request.preserveMissingSelections) {
+                    // 已保存但本次未加载的会话仍可见、可取消；不能仅因缺席便将它从规则中移除。
+                    val missing = initialSelectedIds - result.mapTo(hashSetOf()) { it.id }
+                    result + missing.map { id -> ContactOption(id, id, isAutoReplyGroupId(id), "", "") }
+                } else result
             }
         }
     }
@@ -4535,8 +4539,11 @@ internal fun ContactPickerPage(
             BottomActionBar(
                 primaryText = if (request.multiSelect) "保存选择" else request.singleConfirmText,
                 onPrimaryClick = {
-                    val picked = contacts.filter { selectedIds.contains(it.id) }
-                    if (picked.isEmpty() && !request.multiSelect) {
+                    val picked = contacts.filter { it.id in selectedIds }
+                    if (request.preserveMissingSelections && (loading || error.isNotEmpty())) {
+                        val message = if (loading) "列表尚在加载，请稍后保存" else "列表读取失败，请返回后重试"
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    } else if (picked.isEmpty() && !request.multiSelect) {
                         Toast.makeText(context, "请选择联系人", Toast.LENGTH_SHORT).show()
                     } else {
                         onConfirm(picked)
@@ -4596,13 +4603,15 @@ internal fun ContactPickerPage(
                         )
                     }
                 }
-            } else if (request.mode == ContactPickerMode.BOTH || request.mode == ContactPickerMode.ALL_CHATS) {
+            } else if (request.mode == ContactPickerMode.BOTH || request.mode == ContactPickerMode.ALL_CHATS ||
+                request.mode == ContactPickerMode.PRIVATE_CHATS) {
                 item {
                     SettingsCard {
                         ContactFilterRow(
                             selected = contactFilter,
                             enableLabels = request.enableLabels,
-                            enableOfficials = request.mode == ContactPickerMode.ALL_CHATS,
+                            enableOfficials = request.mode == ContactPickerMode.ALL_CHATS || request.mode == ContactPickerMode.PRIVATE_CHATS,
+                            enableGroups = request.mode.supportsGroups(),
                             onSelected = {
                                 contactFilter = it
                                 query = ""
@@ -6732,11 +6741,12 @@ internal fun ContactFilterRow(
     selected: ContactPickerFilter,
     enableLabels: Boolean = false,
     enableOfficials: Boolean = false,
+    enableGroups: Boolean = true,
     onSelected: (ContactPickerFilter) -> Unit
 ) {
     val items = buildList {
         add(ContactPickerFilter.FRIENDS)
-        add(ContactPickerFilter.GROUPS)
+        if (enableGroups) add(ContactPickerFilter.GROUPS)
         if (enableOfficials) add(ContactPickerFilter.OFFICIALS)
         if (enableLabels) add(ContactPickerFilter.LABELS)
         add(ContactPickerFilter.ALL)
@@ -7985,7 +7995,8 @@ internal enum class ContactPickerMode {
     FRIENDS,
     GROUPS,
     BOTH,
-    ALL_CHATS
+    ALL_CHATS,
+    PRIVATE_CHATS
 }
 
 internal fun ContactPickerMode.supportsGroups(): Boolean {
@@ -8049,7 +8060,8 @@ internal data class ContactPickerRequest(
     val enableLabels: Boolean = false,
     val enableGroupLabels: Boolean = true,
     val enableScopeSelection: Boolean = false,
-    val singleConfirmText: String = "发送"
+    val singleConfirmText: String = "发送",
+    val preserveMissingSelections: Boolean = false
 )
 
 internal enum class AutoMessageForwardRoute {
@@ -9336,13 +9348,14 @@ internal fun loadContacts(
                     }
                 }
             }
-            if (mode == ContactPickerMode.FRIENDS || mode == ContactPickerMode.BOTH || mode == ContactPickerMode.ALL_CHATS) {
+            if (mode == ContactPickerMode.FRIENDS || mode == ContactPickerMode.BOTH ||
+                mode == ContactPickerMode.ALL_CHATS || mode == ContactPickerMode.PRIVATE_CHATS) {
                 rows += api.getPickerContacts().mapNotNull { it.toOption(false, labelsByUser[it.wxId].orEmpty()) }
             }
             if (mode == ContactPickerMode.GROUPS || mode == ContactPickerMode.BOTH || mode == ContactPickerMode.ALL_CHATS) {
                 rows += api.getPickerGroups().mapNotNull { it.toOption(true) }
             }
-            if (mode == ContactPickerMode.ALL_CHATS) {
+            if (mode == ContactPickerMode.ALL_CHATS || mode == ContactPickerMode.PRIVATE_CHATS) {
                 rows += api.getPickerOfficialAccounts().mapNotNull { it.toOption(false, official = true) }
             }
             val conversationOrder = WeChatApis.conversations()

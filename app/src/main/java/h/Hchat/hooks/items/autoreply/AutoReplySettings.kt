@@ -4,9 +4,12 @@ import android.content.Context
 import h.Hchat.preferences.HchatStorage
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 class AutoReplySettings(context: Context?) {
     private val prefs = context?.let { HchatStorage.preferences(it, PREFS_NAME) }
+
+    fun shouldHandleMessages(): Boolean = isEnabled() || getBoolean(KEY_GREET_ACCEPTED_ENABLE, false)
 
     fun isEnabled(): Boolean = getBoolean(KEY_ENABLE, DEFAULT_ENABLE)
 
@@ -303,6 +306,7 @@ class AutoReplySettings(context: Context?) {
         const val KEY_XIAOZHI_CONSOLE_AGENT_ID = "xiaozhi_console_agent_id"
         const val KEY_XIAOZHI_CONSOLE_MODEL = "xiaozhi_console_model"
         const val KEY_XIAOZHI_VOICE_ROLE = "xiaozhi_voice_role"
+        const val KEY_XIAOZHI_CLEAR_CONTEXT_ON_SAVE = "xiaozhi_clear_context_on_save"
         const val KEY_XIAOZHI_MUSIC_MCP = "xiaozhi_music_mcp"
         const val KEY_XIAOZHI_MCP_BRIDGE_ENABLE = "xiaozhi_mcp_bridge_enable"
         const val KEY_XIAOZHI_MCP_ENDPOINT_URL = "xiaozhi_mcp_endpoint_url"
@@ -365,12 +369,43 @@ class AutoReplySettings(context: Context?) {
         const val REPLY_XIAOZHI_AI = 11
         const val REPLY_XIAOZHI_VOICE = 12
         const val REPLY_FAVORITE = 13
+        const val REPLY_HERMES_AGENT = 14
 
         const val FRIEND_ACCEPTED_KEYWORD = "我通过了你的朋友验证请求，现在我们可以开始聊天了"
 
         @JvmStatic
         fun isAiReplyMode(mode: Int): Boolean =
-            mode == REPLY_ZHILIA_AI || mode == REPLY_XIAOZHI_AI || mode == REPLY_XIAOZHI_VOICE
+            mode == REPLY_ZHILIA_AI || mode == REPLY_XIAOZHI_AI || mode == REPLY_XIAOZHI_VOICE || mode == REPLY_HERMES_AGENT
+
+        fun isGroupTargetId(value: String): Boolean =
+            value.endsWith("@chatroom") || value.endsWith("@im.chatroom") || value.endsWith("@openim")
+
+        private fun isBareTargetId(value: String): Boolean =
+            value.isNotBlank() && value == value.trim() && '/' !in value && "@@" !in value
+
+        fun isPrivateTargetId(value: String): Boolean = isBareTargetId(value) && !isGroupTargetId(value)
+
+        fun isGroupMemberTargetId(value: String): Boolean {
+            val parts = value.split('/')
+            return parts.size == 2 && isBareTargetId(parts[0]) && isGroupTargetId(parts[0]) &&
+                isPrivateTargetId(parts[1])
+        }
+
+        fun hasGroupTargets(rule: AutoReplyRule): Boolean =
+            rule.targetIds.any { (isBareTargetId(it) && isGroupTargetId(it)) || isGroupMemberTargetId(it) } ||
+                rule.includedGroupMembers.any { isPrivateTargetId(it) || isGroupMemberTargetId(it) }
+
+        fun hasPrivateTargets(rule: AutoReplyRule): Boolean = rule.targetIds.any { isPrivateTargetId(it) }
+
+        private fun legacyGroupRule(rule: AutoReplyRule): AutoReplyRule = rule.copy(
+            chatScope = TARGET_GROUP,
+            targetIds = rule.targetIds.filterTo(linkedSetOf()) { isBareTargetId(it) && isGroupTargetId(it) },
+            includedGroupMembers = rule.includedGroupMembers + rule.targetIds.filter { isGroupMemberTargetId(it) },
+            excludedIds = rule.excludedIds.filterTo(linkedSetOf()) { isBareTargetId(it) && isGroupTargetId(it) },
+            excludedGroupMembers = rule.excludedGroupMembers + rule.excludedIds.filter {
+                isPrivateTargetId(it) || isGroupMemberTargetId(it)
+            }
+        )
 
         @JvmStatic
         fun parseRules(value: String?): List<AutoReplyRule> {
@@ -380,29 +415,65 @@ class AutoReplySettings(context: Context?) {
                 buildList {
                     for (i in 0 until array.length()) {
                         val obj = array.optJSONObject(i) ?: continue
-                        add(
-                            AutoReplyRule(
-                                id = obj.optString("id").ifBlank { System.currentTimeMillis().toString() + "_$i" },
-                                name = obj.optString("name", "规则 ${i + 1}"),
-                                enabled = obj.optBoolean("enabled", true),
-                                keyword = obj.optString("keyword", ""),
-                                excludedKeywords = obj.optString("excludedKeywords", ""),
-                                matchType = obj.optInt("matchType", MATCH_FUZZY),
-                                targetMode = obj.optInt("targetMode", TARGET_ALL),
-                                targetIds = parseStringSet(obj.optJSONArray("targetIds")),
-                                excludedIds = parseStringSet(obj.optJSONArray("excludedIds")),
-                                includedGroupMembers = parseStringSet(obj.optJSONArray("includedGroupMembers")),
-                                excludedGroupMembers = parseStringSet(obj.optJSONArray("excludedGroupMembers")),
-                                atTrigger = obj.optInt("atTrigger", AT_NONE),
-                                patTrigger = obj.optInt("patTrigger", PAT_NONE),
-                                startTime = obj.optString("startTime", ""),
-                                endTime = obj.optString("endTime", ""),
-                                maxReplyCount = obj.optInt("maxReplyCount", 0).coerceAtLeast(0),
-                                cooldownSeconds = obj.optLong("cooldownSeconds", 0L).coerceAtLeast(0L),
-                                replyAsQuote = obj.optBoolean("replyAsQuote", false),
-                                steps = parseSteps(obj.optString("steps", ""))
-                            )
+                        val rule = AutoReplyRule(
+                            id = obj.optString("id").ifBlank {
+                                UUID.nameUUIDFromBytes("auto-reply-legacy:$i:$obj".toByteArray(Charsets.UTF_8)).toString()
+                            },
+                            name = obj.optString("name", "规则 ${i + 1}"),
+                            enabled = obj.optBoolean("enabled", true),
+                            chatScope = obj.optInt("chatScope", TARGET_ALL),
+                            keyword = obj.optString("keyword", ""),
+                            excludedKeywords = obj.optString("excludedKeywords", ""),
+                            matchType = obj.optInt("matchType", MATCH_FUZZY),
+                            targetMode = obj.optInt("targetMode", TARGET_ALL),
+                            targetIds = parseStringSet(obj.optJSONArray("targetIds")),
+                            excludedIds = parseStringSet(obj.optJSONArray("excludedIds")),
+                            includedGroupMembers = parseStringSet(obj.optJSONArray("includedGroupMembers")),
+                            excludedGroupMembers = parseStringSet(obj.optJSONArray("excludedGroupMembers")),
+                            atTrigger = obj.optInt("atTrigger", AT_NONE),
+                            patTrigger = obj.optInt("patTrigger", PAT_NONE),
+                            startTime = obj.optString("startTime", ""),
+                            endTime = obj.optString("endTime", ""),
+                            maxReplyCount = obj.optInt("maxReplyCount", 0).coerceAtLeast(0),
+                            cooldownSeconds = obj.optLong("cooldownSeconds", 0L).coerceAtLeast(0L),
+                            replyAsQuote = obj.optBoolean("replyAsQuote", false),
+                            steps = parseSteps(obj.optString("steps", ""))
                         )
+                        if (obj.has("chatScope") && rule.chatScope != TARGET_ALL) {
+                            // 已拆分的规则不再次迁移；未知渠道失败关闭。
+                            if (rule.chatScope in setOf(TARGET_PRIVATE, TARGET_GROUP)) {
+                                add(if (rule.chatScope == TARGET_PRIVATE) rule.copy(atTrigger = AT_NONE) else legacyGroupRule(rule))
+                            }
+                        } else {
+                            val groupOnly = rule.targetMode == TARGET_GROUP
+                            val privateOnly = rule.targetMode == TARGET_PRIVATE || rule.targetMode == TARGET_OFFICIAL
+                            val specific = rule.targetMode == TARGET_SPECIFIC
+                            val hasGroup = hasGroupTargets(rule)
+                            val hasPrivate = hasPrivateTargets(rule)
+                            val emptyTargets = !hasGroup && !hasPrivate
+                            if (!privateOnly && (!specific || hasGroup || emptyTargets)) add(legacyGroupRule(rule))
+                            if (!groupOnly && (!specific || hasPrivate || emptyTargets)) add(rule.copy(
+                                id = if (privateOnly) rule.id else UUID.nameUUIDFromBytes(
+                                    "auto-reply-private:${rule.id}".toByteArray(Charsets.UTF_8)
+                                ).toString(),
+                                chatScope = TARGET_PRIVATE,
+                                targetIds = rule.targetIds.filterTo(linkedSetOf()) { isPrivateTargetId(it) },
+                                excludedIds = rule.excludedIds.filterTo(linkedSetOf()) { isPrivateTargetId(it) },
+                                keyword = obj.optString("privateKeyword", rule.keyword),
+                                excludedKeywords = obj.optString("privateExcludedKeywords", rule.excludedKeywords),
+                                matchType = obj.optInt("privateMatchType", rule.matchType),
+                                atTrigger = AT_NONE,
+                                patTrigger = obj.optInt("privatePatTrigger", rule.patTrigger),
+                                startTime = obj.optString("privateStartTime", rule.startTime),
+                                endTime = obj.optString("privateEndTime", rule.endTime),
+                                maxReplyCount = obj.optInt("privateMaxReplyCount", rule.maxReplyCount).coerceAtLeast(0),
+                                cooldownSeconds = obj.optLong("privateCooldownSeconds", rule.cooldownSeconds).coerceAtLeast(0L),
+                                replyAsQuote = obj.optBoolean("privateReplyAsQuote", rule.replyAsQuote),
+                                steps = if (obj.has("privateSteps")) parseSteps(obj.optString("privateSteps", "")) else rule.steps,
+                                includedGroupMembers = emptySet(),
+                                excludedGroupMembers = emptySet()
+                            ))
+                        }
                     }
                 }
             }.getOrDefault(emptyList())
@@ -416,6 +487,7 @@ class AutoReplySettings(context: Context?) {
                     put("id", rule.id)
                     put("name", rule.name)
                     put("enabled", rule.enabled)
+                    put("chatScope", rule.chatScope)
                     put("keyword", rule.keyword)
                     put("excludedKeywords", rule.excludedKeywords)
                     put("matchType", rule.matchType)
@@ -450,7 +522,9 @@ class AutoReplySettings(context: Context?) {
                         if (content.isBlank() && !isAiReplyMode(mode)) continue
                         add(
                             AutoReplyStep(
-                                id = obj.optString("id").ifBlank { System.currentTimeMillis().toString() + "_$i" },
+                                id = obj.optString("id").ifBlank {
+                                    UUID.nameUUIDFromBytes("auto-reply-step:$i:$obj".toByteArray(Charsets.UTF_8)).toString()
+                                },
                                 mode = mode,
                                 content = content,
                                 delayMs = obj.optLong("delayMs", 0L).coerceIn(0L, 600000L),
@@ -506,6 +580,7 @@ data class AutoReplyRule(
     val id: String = System.currentTimeMillis().toString(),
     val name: String = "新规则",
     val enabled: Boolean = true,
+    val chatScope: Int = AutoReplySettings.TARGET_PRIVATE,
     val keyword: String = "",
     val excludedKeywords: String = "",
     val matchType: Int = AutoReplySettings.MATCH_FUZZY,
@@ -539,7 +614,8 @@ data class AutoReplyAiConfig(
     val model: String,
     val systemPrompt: String,
     val contextLimit: Int,
-    val stream: Boolean
+    val stream: Boolean,
+    val hermesGateway: Boolean = false
 )
 
 data class AutoReplyXiaozhiConfig(

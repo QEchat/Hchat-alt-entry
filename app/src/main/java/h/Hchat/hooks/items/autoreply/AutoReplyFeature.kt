@@ -33,6 +33,10 @@ class AutoReplyFeature : BaseFeature() {
         }
     }
 
+    override fun onFeatureDestroy(context: FeatureContext) {
+        AutoReplyRuntime.releaseTransientState()
+    }
+
     companion object {
         const val ID = "auto_reply"
         private const val TAG = "[Hchat:AutoReply]"
